@@ -21,7 +21,32 @@ const txt = async (page) => (await box(page).count()) ? (await box(page).innerTe
 const UNLOCKED = fileURLToPath(new URL("./.builds/unlocked", import.meta.url));
 const LOCKED = fileURLToPath(new URL("./.builds/locked", import.meta.url));
 
+async function checkAutofocus(ctx, label, expected) {
+  for (const field of ["username", "password"]) {
+    const page = await ctx.newPage();
+    await page.route(`${BASE}/login-standard.html`, async (route) => {
+      const response = await route.fetch();
+      const html = (await response.text())
+        .replace(`id="${field}"`, `id="${field}" autofocus`)
+        .replace("</body>", `<script>document.getElementById("${field}").focus();</script></body>`);
+      await route.fulfill({ response, body: html });
+    });
+    await page.goto(`${BASE}/login-standard.html`, { waitUntil: "load" });
+    await box(page).waitFor({ state: "visible", timeout: 5000 }).catch(() => {});
+    const focused = await page.locator(`#${field}`).evaluate((el) => el === document.activeElement);
+    const text = await txt(page);
+    check(`${label}/autofocus-${field}: field starts focused`, focused, "field lost focus");
+    check(`${label}/autofocus-${field}: one offer without clicking`,
+      (await box(page).count()) === 1 && expected.test(text), `got "${text}"`);
+    check(`${label}/autofocus-${field}: no automatic fill`,
+      (await page.inputValue("#username")) === "" && (await page.inputValue("#password")) === "",
+      "credentials were filled without a selection");
+    await page.close();
+  }
+}
+
 await withExt(UNLOCKED, "unlocked", async (ctx) => {
+  await checkAutofocus(ctx, "unlocked", /test@example.com/i);
   for (const pg of ["login-standard", "login-twostep", "signup", "forum"]) {
     const page = await ctx.newPage();
     await page.goto(`${BASE}/${pg}.html`, { waitUntil: "domcontentloaded" });
@@ -31,10 +56,19 @@ await withExt(UNLOCKED, "unlocked", async (ctx) => {
     const t1 = await txt(page);
     check(`unlocked/${pg}: offer on focus`, /test@example.com/i.test(t1), `got "${t1}"`);
     await page.screenshot({ path: join(SHOTS, `v4-${pg}-offer.png`) });
+    if (pg === "login-standard") {
+      await page.evaluate(() => {
+        document.getElementById("username").addEventListener("input", () => {
+          document.getElementById("password").focus();
+        }, { once: true });
+      });
+    }
     await box(page).locator("text=test@example.com").click().catch(() => {});
     await page.waitForTimeout(500);
     const val = await page.inputValue('input[name="username"]').catch(() => "");
     check(`unlocked/${pg}: fills after click`, val === "test@example.com", `value="${val}"`);
+    check(`unlocked/${pg}: dropdown closes after selection`, (await box(page).count()) === 0,
+      "dropdown stayed open or reappeared after filling");
     await page.click("body");
     await page.focus('input[name="username"]').catch(() => {});
     await page.waitForTimeout(300);
@@ -60,6 +94,7 @@ await withExt(UNLOCKED, "unlocked", async (ctx) => {
 });
 
 await withExt(LOCKED, "locked", async (ctx) => {
+  await checkAutofocus(ctx, "locked", /Unlock to autofill/i);
   const page = await ctx.newPage();
   await page.goto(`${BASE}/login-standard.html`, { waitUntil: "domcontentloaded" });
   await page.waitForTimeout(300);

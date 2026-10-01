@@ -27,6 +27,20 @@ const txt = async (page) => (await box(page).count()) ? (await box(page).innerTe
   for (let i = 1; i <= 6; i++) digits.push(await page.inputValue(`input[name="code${i}"]`));
   ok("multibox: one digit per box", digits.join("") === "246810", `boxes="${digits.join(",")}"`);
   ok("multibox: dropdown closed after fill", (await box(page).count()) === 0, "still open");
+  await page.locator('input[name="code1"]').evaluate((field) => { field.blur(); field.focus(); });
+  await page.waitForTimeout(300);
+  ok("multibox: completed code stays closed after refocus", (await box(page).count()) === 0, "reopened");
+  await page.locator('input[name^="code"]').evaluateAll((inputs) => {
+    for (const input of inputs) input.value = "";
+    inputs[0].blur();
+    inputs[0].focus();
+  });
+  await box(page).waitFor({ state: "visible" });
+  for (const [index, digit] of [..."246810"].entries()) {
+    await page.fill(`input[name="code${index + 1}"]`, digit);
+  }
+  await page.waitForTimeout(300);
+  ok("multibox: manual completion closes dropdown", (await box(page).count()) === 0, "still open");
   await page.close();
 }
 
@@ -41,6 +55,23 @@ const txt = async (page) => (await box(page).count()) ? (await box(page).innerTe
   await page.waitForTimeout(600);
   const v = await page.inputValue('input[name="otp"]');
   ok("singlefield: whole code filled", v === "246810", `value="${v}"`);
+  ok("singlefield: dropdown closed after fill", (await box(page).count()) === 0, "still open");
+  await page.locator('input[name="otp"]').evaluate((field) => {
+    field.maxLength = 12;
+    field.blur();
+    field.focus();
+  });
+  await page.waitForTimeout(300);
+  ok("singlefield: completed code stays closed with oversized maxlength", (await box(page).count()) === 0, "reopened");
+  await page.locator('input[name="otp"]').evaluate((field) => { field.maxLength = 6; });
+  await page.fill('input[name="otp"]', "");
+  await page.locator('input[name="otp"]').evaluate((field) => { field.blur(); field.focus(); });
+  await box(page).waitFor({ state: "visible" });
+  await page.fill('input[name="otp"]', "24681");
+  ok("singlefield: partial code keeps suggestions", (await box(page).count()) === 1, "closed too early");
+  await page.fill('input[name="otp"]', "246810");
+  await page.waitForTimeout(300);
+  ok("singlefield: manual completion closes dropdown", (await box(page).count()) === 0, "still open");
   await page.close();
 }
 

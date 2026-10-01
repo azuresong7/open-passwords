@@ -213,7 +213,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
   const filled = fillCredentials(msg.username, msg.password, liveField(fillAnchor));
   // a submit right after must not re-offer to save this existing login
-  if (filled) lastAutofill = { host: location.hostname, username: msg.username, password: msg.password, at: Date.now() };
+  if (filled) {
+    lastAutofill = { host: location.hostname, username: msg.username, password: msg.password, at: Date.now() };
+    removeSuggestion();
+  }
   sendResponse({ ok: true, filled });
   return true;
 });
@@ -230,6 +233,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const target = otpTargetField();
       if (!target) return false;
       fillOtp(target, msg.code);
+      removeSuggestion();
       sendResponse({ ok: true, filled: true });
       return true;
     }
@@ -301,6 +305,7 @@ function isLoginField(el) {
 }
 
 function removeSuggestion() {
+  offerSeq++;
   if (suggestionEl) {
     suggestionEl.remove();
     suggestionEl = null;
@@ -427,19 +432,14 @@ function glassify(el) {
     color: "CanvasText",
     colorScheme: "light dark",
     border: "1px solid rgba(128,128,128,0.35)",
-    borderRadius: "14px",
-    boxShadow: "0 12px 32px rgba(0,0,0,0.22), 0 2px 8px rgba(0,0,0,0.10)",
+    borderRadius: "4px",
     backdropFilter: "blur(24px) saturate(180%)",
     webkitBackdropFilter: "blur(24px) saturate(180%)",
     overflow: "hidden",
-    font: `13px/1.4 ${UI_FONT}`,
+    font: `1rem ${UI_FONT}`,
   });
-  el.style.setProperty("background", "light-dark(rgba(252,252,253,0.72), rgba(28,28,30,0.66))");
+  el.style.setProperty("background", "light-dark(rgba(252,252,253,0.9), rgba(28,28,30,0.75))");
   el.style.setProperty("border-color", "light-dark(rgba(0,0,0,0.10), rgba(255,255,255,0.14))");
-  el.style.setProperty(
-    "box-shadow",
-    "0 12px 32px rgba(0,0,0,0.22), inset 0 0.5px 0 light-dark(rgba(255,255,255,0.75), rgba(255,255,255,0.12))",
-  );
 }
 
 function buildSuggestionBox(field) {
@@ -456,13 +456,13 @@ function buildSuggestionBox(field) {
     zIndex: "2147483647",
   });
   const header = document.createElement("div");
-  header.textContent = "Open Passwords";
+  header.textContent = "Passwords";
   Object.assign(header.style, {
-    padding: "7px 12px",
-    fontSize: "11px",
+    padding: "0.5rem 1rem",
+    fontSize: "1rem",
     fontWeight: "600",
     letterSpacing: "0.02em",
-    opacity: "0.55",
+    opacity: "1",
     borderBottom: "1px solid rgba(128,128,128,0.18)",
   });
   box.appendChild(header);
@@ -493,7 +493,7 @@ async function buildLockedSuggestion(field, onUnlock) {
     letterSpacing: "5px",
     textAlign: "center",
     border: "1px solid rgba(128,128,128,0.35)",
-    borderRadius: "10px",
+    borderRadius: "4px",
     background: "Canvas",
     color: "CanvasText",
     boxSizing: "border-box",
@@ -778,6 +778,7 @@ async function buildOfferSuggestion(field) {
 
 // codes are always an offer behind a click, never filled because a field appeared, a code is a bearer credential
 let otpFilling = false;
+let lastFilledOtp = "";
 
 function otpBoxGroup(el) {
   const scope = el.form || el.closest("div, section, fieldset") || document;
@@ -792,10 +793,20 @@ function otpBoxGroup(el) {
   return null;
 }
 
+function hasCompleteOtp(field) {
+  const group = otpBoxGroup(field);
+  if (group) return group.every((input) => input.value.trim().length > 0);
+  const value = field.value.trim();
+  if (lastFilledOtp && value.replace(/[^A-Za-z0-9]/g, "") === lastFilledOtp) return true;
+  const maxLength = parseInt(field.getAttribute("maxlength") || "6", 10);
+  return value.length >= (maxLength > 1 ? maxLength : 6);
+}
+
 function fillOtp(field, code) {
   const chars = code.replace(/[^A-Za-z0-9]/g, "").split("");
   const boxes = otpBoxGroup(field);
   otpFilling = true;
+  lastFilledOtp = chars.join("");
   try {
     if (!boxes) {
       field.focus();
@@ -897,8 +908,12 @@ function appendOneTimeCodeRows(box, field, rows) {
   }
 }
 
-async function buildOneTimeCodeSuggestion(field) {
+async function buildOneTimeCodeSuggestion(field, { allowFilled = false } = {}) {
   if (otpFilling) return;
+  if (!allowFilled && hasCompleteOtp(field)) {
+    removeSuggestion();
+    return;
+  }
   const seq = ++offerSeq;
   let res;
   try {
@@ -906,7 +921,7 @@ async function buildOneTimeCodeSuggestion(field) {
   } catch {
     return;
   }
-  if (seq !== offerSeq) return;
+  if (seq !== offerSeq || (!allowFilled && hasCompleteOtp(field))) return;
   // a split widget moves focus between its boxes during the lookup (react can swap the node), accept any box in the group
   const active = deepActiveElement();
   const group = otpBoxGroup(field);
@@ -924,7 +939,7 @@ async function buildOneTimeCodeSuggestion(field) {
     const row = document.createElement("div");
     row.textContent = "Unlock to fill verification codes…";
     Object.assign(row.style, { padding: "8px 10px", cursor: "pointer" });
-    registerRow(row, () => buildLockedSuggestion(field, () => buildOneTimeCodeSuggestion(field)));
+    registerRow(row, () => buildLockedSuggestion(field, () => buildOneTimeCodeSuggestion(field, { allowFilled })));
     box.appendChild(row);
     positionBox();
     return;
@@ -957,7 +972,7 @@ function findTotpUris() {
 function onShortcut() {
   const a = deepActiveElement();
   if (a instanceof HTMLInputElement && isVisible(a) && frameIsSafe()) {
-    if (isOtpField(a)) return void buildOneTimeCodeSuggestion(a);
+    if (isOtpField(a)) return void buildOneTimeCodeSuggestion(a, { allowFilled: true });
     if (isLoginField(a)) return void buildOfferSuggestion(a);
   }
   if (window !== window.top) return;
@@ -1039,6 +1054,18 @@ async function onFocusIn(e) {
 }
 
 document.addEventListener("focusin", onFocusIn, true);
+onFocusIn({ target: deepActiveElement() });
+document.addEventListener("input", (event) => {
+  if (!suggestionEl || !(anchorField instanceof HTMLInputElement) || !isOtpField(anchorField)) return;
+  const field = (event.composedPath ? event.composedPath()[0] : null) || event.target;
+  if (
+    field instanceof HTMLInputElement &&
+    (field === anchorField || otpBoxGroup(anchorField)?.includes(field)) &&
+    hasCompleteOtp(anchorField)
+  ) {
+    removeSuggestion();
+  }
+}, true);
 // capture so Enter is intercepted before the page's own submit handling
 document.addEventListener("keydown", onSuggestionKeydown, true);
 // focusing auto-scrolls the field, which used to fire this and kill the offer
