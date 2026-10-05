@@ -5,6 +5,21 @@ assert the dropdown/fill/PIN behavior across scenarios. They use mock builds of 
 extension (the native-helper message handlers are replaced with mocks) so no macOS
 helper or real PIN is needed.
 
+Native protocol regressions can run without Playwright or a harness server:
+
+```bash
+node test-harness/automation/pin-session.test.mjs
+```
+
+These cover PIN challenge handling and password/OTP authentication cancellation.
+Suggestion lookups run independently of biometric reads, and offers refresh when
+the page regains focus. Selecting a credential again supersedes the pending read,
+so the new authentication request does not wait for the old timeout. If the helper
+sends no reply, a 10-second timeout releases
+the read without closing the paired connection. Credential replies are checked
+against the selected account and site so a late reply cannot fill another login.
+An actual native disconnect or session invalidation still requires pairing again.
+
 ## Run
 
 ```bash
@@ -31,15 +46,16 @@ Override paths with env vars if needed:
 
 | Driver | Checks |
 |---|---|
+| `pin-session.test.mjs` | SRP/PIN lifecycle; password/OTP cancellation; immediate and rapid retries; independent offers; pairing preserved on timeouts; account/site checks on late replies |
 | `drive.mjs` | Offer on login fields; nothing on OTP/newsletter; locked shows PIN field |
 | `drive-adversarial.mjs` | No dropdown on search/tag(Instagram)/comment/checkout/profile; mixed page only on login |
 | `drive-bench.mjs` | The combined testbench page, positives + negatives |
 | `drive-anchor.mjs` | Fill targets the field you acted on, not another form |
-| `drive-clickback.mjs` | Dropdown reappears after click-away-then-back |
+| `drive-clickback.mjs` | Dropdown reappears after click-away-then-back and window focus return |
 | `drive-events.mjs` | `input`/`change` events fire on fill (login isn't rejected) |
 | `drive-clickjack.mjs` | A hidden/offscreen password field is NOT filled |
 | `drive-multi.mjs` | Chooser lists multiple saved logins |
 | `drive-pin.mjs` | Wrong PIN shows error; right PIN unlocks + fills |
-| `drive-otp.mjs` | Verification-code row on OTP fields; split six-box and single-field fill; no code row on login fields; shortcut focuses the login field; `otpauth://` finder on a 2FA setup page |
+| `drive-otp.mjs` | Verification-code row on OTP fields; offers return on window focus; split six-box and single-field fill; no code row on login fields; shortcut focuses the login field; `otpauth://` finder on a 2FA setup page |
 
 Outputs screenshots to `shots/` (gitignored).

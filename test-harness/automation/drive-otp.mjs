@@ -21,6 +21,12 @@ const txt = async (page) => (await box(page).count()) ? (await box(page).innerTe
   await page.waitForTimeout(600);
   const t = await txt(page);
   ok("multibox: code row offered on focus", /Verification code for acme\.example/.test(t) && /alice@example\.com/.test(t), `got "${t}"`);
+  await page.evaluate(() => {
+    document.querySelector('[data-open-passwords="suggestions"]')?.remove();
+    window.dispatchEvent(new Event("focus"));
+  });
+  const restored = await box(page).waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false);
+  ok("multibox: code offer returns on window focus", restored, "not restored within 2 seconds");
   await box(page).locator("text=Verification code").click();
   await page.waitForTimeout(600);
   const digits = [];
@@ -51,6 +57,12 @@ const txt = async (page) => (await box(page).count()) ? (await box(page).innerTe
   await page.focus('input[name="otp"]');
   await page.waitForTimeout(600);
   ok("singlefield: code row offered on focus", /Verification code/.test(await txt(page)), await txt(page));
+  await page.evaluate(() => {
+    document.querySelector('[data-open-passwords="suggestions"]')?.remove();
+    window.dispatchEvent(new Event("focus"));
+  });
+  const restored = await box(page).waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false);
+  ok("singlefield: code offer returns on window focus", restored, "not restored within 2 seconds");
   await box(page).locator("text=Verification code").click();
   await page.waitForTimeout(600);
   const v = await page.inputValue('input[name="otp"]');

@@ -2,7 +2,7 @@
 console.log("[Open Passwords] content script v0.49.0 loaded");
 
 const OTP_AUTOCOMPLETE = /one-time-code/i;
-const OTP_HINT = /\b(otp|one[\s-]?time|verification|2fa|mfa|sms[\s-]?code|auth[\s-]?code|security[\s-]?code|passcode)\b/i;
+const OTP_HINT = /\b(otp|one[\s-]?time|verification|2fa|mfa|sms[\s-]?code|auth(?:entication)?[\s-]?code|security[\s-]?code|passcode)\b/i;
 
 function attrBlob(el) {
   // snapchat's web login leaves the input bare and labels it via <label>/aria-labelledby
@@ -320,7 +320,8 @@ function setActiveNav(i) {
   navIndex = i;
   navItems.forEach((it, idx) => {
     const on = idx === i;
-    it.el.style.background = on ? "rgba(10,132,255,0.18)" : "transparent";
+    it.el.style.background = on ? "#0d6efd" : "transparent";
+    it.el.style.color = on ? "#fff" : "inherit";
     if (on) it.el.setAttribute("aria-selected", "true");
     else it.el.removeAttribute("aria-selected");
   });
@@ -431,15 +432,13 @@ function glassify(el) {
     background: "Canvas",
     color: "CanvasText",
     colorScheme: "light dark",
-    border: "1px solid rgba(128,128,128,0.35)",
+    border: "1px solid rgba(0, 0, 0, 0.175)",
     borderRadius: "4px",
-    backdropFilter: "blur(24px) saturate(180%)",
-    webkitBackdropFilter: "blur(24px) saturate(180%)",
     overflow: "hidden",
     font: `1rem ${UI_FONT}`,
   });
-  el.style.setProperty("background", "light-dark(rgba(252,252,253,0.9), rgba(28,28,30,0.75))");
-  el.style.setProperty("border-color", "light-dark(rgba(0,0,0,0.10), rgba(255,255,255,0.14))");
+  el.style.setProperty("background", "light-dark(#fcfcfd, #343a40)");
+  el.style.setProperty("border-color", "light-dark(rgba(0, 0, 0, 0.175), rgba(255, 255, 255, 0.15))");
 }
 
 function buildSuggestionBox(field) {
@@ -455,17 +454,7 @@ function buildSuggestionBox(field) {
     position: "absolute",
     zIndex: "2147483647",
   });
-  const header = document.createElement("div");
-  header.textContent = "Passwords";
-  Object.assign(header.style, {
-    padding: "0.5rem 1rem",
-    fontSize: "1rem",
-    fontWeight: "600",
-    letterSpacing: "0.02em",
-    opacity: "1",
-    borderBottom: "1px solid rgba(128,128,128,0.18)",
-  });
-  box.appendChild(header);
+
   document.body.appendChild(box);
   suggestionEl = box;
   positionBox();
@@ -1054,6 +1043,7 @@ async function onFocusIn(e) {
 }
 
 document.addEventListener("focusin", onFocusIn, true);
+window.addEventListener("focus", () => onFocusIn({ target: deepActiveElement() }));
 onFocusIn({ target: deepActiveElement() });
 document.addEventListener("input", (event) => {
   if (!suggestionEl || !(anchorField instanceof HTMLInputElement) || !isOtpField(anchorField)) return;

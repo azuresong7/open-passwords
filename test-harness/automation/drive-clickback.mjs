@@ -26,6 +26,14 @@ for (let i = 0; i < 3; i++) {
   ok(`cycle ${i}: hides after click away`, (await box().count()) === 0);
 }
 ok("dropdown reappears on every click-back", allShow);
+await page.locator("#u2").click();
+await box().waitFor({ state: "visible" });
+await page.evaluate(() => {
+  document.querySelector('[data-open-passwords="suggestions"]')?.remove();
+  window.dispatchEvent(new Event("focus"));
+});
+const restored = await box().waitFor({ state: "visible", timeout: 2000 }).then(() => true, () => false);
+ok("dropdown returns on window focus without refocusing the input", restored && await page.locator("#u2").evaluate((field) => document.activeElement === field));
 await ctx.close();
 const failed = results.filter((r) => !r).length;
 console.log(`\n==== ${results.length - failed}/${results.length} PASS ====`);

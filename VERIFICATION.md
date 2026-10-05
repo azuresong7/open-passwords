@@ -28,7 +28,7 @@ framed.
 
 - SRP range checks (H1): reject a server public key outside `(0, N)` and reject `u == 0`. [srp.js](src/srp.js)
 - downgrade resistance (H2): the per-handshake `PROTO` field is verified; the capabilities flag is treated leniently because the real helper may omit it (matching the reference), so the mode is governed by PROTO negotiation.
-- concurrent-query collision: the native protocol echoes the same `cmd` with no correlation id, so overlapping requests could cross-wire or hang. all exchanges are serialized behind a mutex (verified: max concurrency = 1). [protocol.js](src/protocol.js)
+- concurrent-query collision: the native protocol echoes the same `cmd` with no correlation id, so requests in each lane are serialized. Non-secret suggestion lookups use a separate lane from biometric reads, and credential replies are checked against the selected account and site before filling. [protocol.js](src/protocol.js)
 - AES key imported `extractable: false`.
 - permissions trimmed: dropped `tabs` and `scripting` in favor of `activeTab` plus a statically-declared content script.
 

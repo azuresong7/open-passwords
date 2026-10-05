@@ -17,6 +17,7 @@ const BROWSER_NAME = "Chrome";
 const VERSION = "1.0";
 // past this we re-prompt instead of verifying against a code the user lost track of
 const CHALLENGE_TTL_MS = 3 * 60_000;
+const AUTH_RESPONSE_TIMEOUT_MS = 10_000;
 
 // callers show "new code" wording for this, retyping the old code can never work
 function challengeError(message) {
@@ -78,6 +79,16 @@ function normalizeOtpEntries(entries) {
     .filter((e) => e.code || e.source === "totp");
 }
 
+function matchesHost(site, hostname) {
+  if (typeof site !== "string" || !site) return false;
+  try {
+    const domain = new URL(site.includes("://") ? site : `https://${site}`).hostname.toLowerCase();
+    return hostname === domain || hostname.endsWith(`.${domain}`);
+  } catch (_) {
+    return false;
+  }
+}
+
 export class ApplePasswords {
   constructor() {
     this.port = undefined;
@@ -90,17 +101,28 @@ export class ApplePasswords {
     this._challengeAt = 0;
     this._challengeGen = 0;
     this._challengePending = undefined;
-    // replies carry no correlation id, so same-cmd requests collide. serialize everything
     this._lock = Promise.resolve();
+    this._lookupLock = Promise.resolve();
+    this._authController = undefined;
   }
 
-  _withLock(fn) {
-    const run = this._lock.then(fn, fn);
-    this._lock = run.then(
+  _withLock(fn, lookup = false) {
+    const key = lookup ? "_lookupLock" : "_lock";
+    const run = this[key].then(fn, fn);
+    this[key] = run.then(
       () => {},
       () => {},
     );
     return run;
+  }
+
+  _withAuthLock(fn) {
+    const controller = new AbortController();
+    this._authController?.abort(new Error("authentication superseded"));
+    this._authController = controller;
+    return this._withLock(() => fn(controller.signal)).finally(() => {
+      if (this._authController === controller) this._authController = undefined;
+    });
   }
 
   onStateChange(fn) {
@@ -142,39 +164,63 @@ export class ApplePasswords {
     );
   }
 
-  _send(cmd, body = {}, timeoutMs = 5000) {
+  _send(cmd, body = {}, timeoutMs = 5000, accept, signal) {
     if (!this.port) throw new Error("connection closed");
+    signal?.throwIfAborted();
     // a second request on the same cmd would steal the first one's reply
     if (this._waiters.has(cmd)) return Promise.reject(new Error("another request is already in flight"));
     return new Promise((resolve, reject) => {
-      const entry = { resolve, reject, timer: null };
+      const cleanup = () => {
+        if (entry.timer) clearTimeout(entry.timer);
+        if (this._waiters.get(cmd) === entry) this._waiters.delete(cmd);
+        signal?.removeEventListener("abort", onAbort);
+      };
+      const entry = {
+        resolve: (message) => { cleanup(); resolve(message); },
+        reject: (error) => { cleanup(); reject(error); },
+        timer: null,
+        accept,
+      };
+      const onAbort = () => entry.reject(signal.reason);
       entry.timer =
         timeoutMs == null
           ? null
-          : setTimeout(() => {
-              if (this._waiters.get(cmd) === entry) this._waiters.delete(cmd);
-              reject(new Error("timeout waiting for response"));
-            }, timeoutMs);
+          : setTimeout(() => entry.reject(new Error("timeout waiting for response")), timeoutMs);
       this._waiters.set(cmd, entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
       try {
         this.port.postMessage({ cmd, ...body });
       } catch (e) {
-        if (entry.timer) clearTimeout(entry.timer);
-        if (this._waiters.get(cmd) === entry) this._waiters.delete(cmd);
-        reject(e);
+        entry.reject(e);
       }
     });
   }
 
-  _dispatch(message) {
+  _rejectWaiters(error) {
+    const waiters = [...this._waiters.values()];
+    this._waiters.clear();
+    for (const waiter of waiters) {
+      waiter.reject(error);
+    }
+  }
+
+  async _dispatch(message) {
     const w = this._waiters.get(message.cmd);
     if (w) {
-      this._waiters.delete(message.cmd);
-      if (w.timer) clearTimeout(w.timer);
+      try {
+        if (w.accept && !(await w.accept(message))) return;
+      } catch (error) {
+        if (this._waiters.get(message.cmd) !== w) return;
+        w.reject(error);
+        return;
+      }
+      if (this._waiters.get(message.cmd) !== w) return;
       w.resolve(message);
     }
     if (message.cmd === Command.PASSWORDS_DISABLED || message.cmd === Command.RELOGIN_NEEDED) {
-      this.session = undefined;
+      this._rejectWaiters(new Error("session locked"));
+      this.session = new SRPSession(this.capabilities?.shouldUseBase64);
+      this._challengeAt = 0;
       this._setState(State.NeedsPin);
     }
     if (message.cmd === Command.ONE_TIME_CODE_AVAILABLE && !w) {
@@ -197,17 +243,22 @@ export class ApplePasswords {
       }
       this.port = port;
 
-      port.onMessage.addListener((msg) => this._dispatch(msg));
+      port.onMessage.addListener((msg) => {
+        if (this.port === port) this._dispatch(msg);
+      });
       port.onDisconnect.addListener(() => {
+        if (this.port !== port) return;
         const err = chrome.runtime.lastError?.message;
         this.port = undefined;
         this.session = undefined;
+        this._rejectWaiters(new Error(err || "connection closed"));
         if (err && /not found|forbidden|host/i.test(err)) this._setState(State.NoHelper);
         else this._setState(State.Disconnected);
       });
 
       this._send(Command.GET_CAPABILITIES)
         .then((reply) => {
+          if (this.port !== port) throw new Error("connection closed");
           this.capabilities = reply.capabilities ?? {};
           // helper negotiates the version per handshake via PROTO, so only reject an explicit non-RFC demand
           if (
@@ -334,22 +385,56 @@ export class ApplePasswords {
     });
   }
 
-  async _encryptedQuery(cmd, tabId, hostname, payloadBody, timeoutMs, frameId = 0) {
-    const sdata = this.session.serialize(await this.session.encrypt(payloadBody));
+  async _encryptedQuery(cmd, tabId, hostname, payloadBody, timeoutMs, frameId = 0, expectedDomain, signal) {
+    signal?.throwIfAborted();
+    if (!this.ready) throw new Error("not unlocked");
+    const session = this.session;
+    const sdata = session.serialize(await session.encrypt(payloadBody));
+    signal?.throwIfAborted();
+    if (this.session !== session || !this.ready) throw new Error("session changed");
     const body = {
       tabId,
       frameId,
-      payload: { QID: QueryId[cmd], SMSG: JSON.stringify({ TID: this.session.username, SDATA: sdata }) },
+      payload: { QID: QueryId[cmd], SMSG: JSON.stringify({ TID: session.username, SDATA: sdata }) },
     };
     // one-time-code queries carry their URLs inside the encrypted body
     if (hostname != null) body.url = hostname;
-    const reply = await this._send(cmd, body, timeoutMs);
-
-    let smsg = reply.payload.SMSG;
-    if (typeof smsg === "string") smsg = JSON.parse(smsg);
-    if (smsg.TID !== this.session.username) throw new Error("response for another session");
-    const data = await this.session.decrypt(this.session.deserialize(smsg.SDATA));
-    return JSON.parse(bytesToUtf8(data));
+    let response;
+    await this._send(cmd, body, timeoutMs, async (reply) => {
+      if (reply.tabId != null && reply.tabId !== tabId) return false;
+      if (reply.frameId != null && reply.frameId !== frameId) return false;
+      if (hostname != null && reply.url != null && reply.url !== hostname) return false;
+      let smsg = reply.payload.SMSG;
+      if (typeof smsg === "string") smsg = JSON.parse(smsg);
+      if (smsg.TID !== session.username) return false;
+      const data = await session.decrypt(session.deserialize(smsg.SDATA));
+      const res = JSON.parse(bytesToUtf8(data));
+      if (res.STATUS === QueryStatus.Success && cmd === Command.GET_PASSWORD_FOR_LOGIN_NAME) {
+        const entry = res.Entries?.[0];
+        if (entry && (
+          entry.USR !== (payloadBody.USR ?? "") ||
+          ![reply.url, entry.highLevelDomain, ...(Array.isArray(entry.sites) ? entry.sites : [])]
+            .some((site) => matchesHost(site, hostname))
+        )) return false;
+      }
+      if (res.STATUS === QueryStatus.Success && cmd === Command.DID_FILL_ONE_TIME_CODE) {
+        const entries = normalizeOtpEntries(res.Entries).filter((entry) => entry.source === "totp");
+        if (entries.length && !entries.some((entry) =>
+          entry.username === (payloadBody.username ?? "") &&
+          (expectedDomain != null
+            ? entry.domain === expectedDomain
+            : payloadBody.frameURLs.some((url) => matchesHost(entry.domain, new URL(url).hostname)))
+        )) return false;
+        res.Entries = entries.filter((entry) =>
+          entry.username === (payloadBody.username ?? "") &&
+          (expectedDomain == null || entry.domain === expectedDomain)
+        );
+      }
+      response = res;
+      return true;
+    }, signal);
+    if (this.session !== session || !this.ready) throw new Error("session changed");
+    return response;
   }
 
   async getLoginNamesForURL(tabId, url) {
@@ -367,20 +452,23 @@ export class ApplePasswords {
         return (res.Entries ?? []).map((e) => ({ username: e.USR, sites: e.sites }));
       if (res.STATUS === QueryStatus.NoResults) return [];
       throw queryStatusError(res.STATUS);
-    });
+    }, true);
   }
 
   async getPasswordForLoginName(tabId, url, loginName) {
     if (!this.ready) throw new Error("not unlocked");
     const { hostname } = new URL(url);
-    return this._withLock(async () => {
+    return this._withAuthLock(async (signal) => {
       const res = await this._encryptedQuery(
         Command.GET_PASSWORD_FOR_LOGIN_NAME,
         tabId,
         // query by frame hostname, never loginName.sites which a page could point at another origin
         hostname,
         { ACT: Action.SEARCH, URL: hostname, USR: loginName.username },
-        null, // no timeout, helper may require Touch ID here
+        AUTH_RESPONSE_TIMEOUT_MS,
+        0,
+        undefined,
+        signal,
       );
       if (res.STATUS === QueryStatus.Success) {
         const e = (res.Entries ?? [])[0];
@@ -399,6 +487,7 @@ export class ApplePasswords {
     if (!password) throw new Error("no password to save");
     const { hostname } = new URL(url);
     return this._withLock(async () => {
+      if (!this.ready) throw new Error("not unlocked");
       const sdata = this.session.serialize(
         await this.session.encrypt({
           ACT: Action.MAYBE_ADD,
@@ -439,16 +528,16 @@ export class ApplePasswords {
       if (res.STATUS === QueryStatus.Success) return { entries: normalizeOtpEntries(res.Entries), requiresAuth };
       if (res.STATUS === QueryStatus.NoResults) return { entries: [], requiresAuth };
       throw queryStatusError(res.STATUS);
-    });
+    }, true);
   }
 
-  // read at pick time so a code listed earlier isnt filled after it rotated. no timeout, may need Touch ID
-  async readOneTimeCode(tabId, frameId, frameUrls, username) {
+  // read at pick time so a code listed earlier isnt filled after it rotated
+  async readOneTimeCode(tabId, frameId, frameUrls, username, domain) {
     if (!this.ready) throw new Error("not unlocked");
     const body = { ACT: Action.SEARCH, TYPE: "oneTimeCodes", frameURLs: frameUrls };
     if (username) body.username = username;
-    return this._withLock(async () => {
-      const res = await this._encryptedQuery(Command.DID_FILL_ONE_TIME_CODE, tabId, null, body, null, frameId);
+    return this._withAuthLock(async (signal) => {
+      const res = await this._encryptedQuery(Command.DID_FILL_ONE_TIME_CODE, tabId, null, body, AUTH_RESPONSE_TIMEOUT_MS, frameId, domain, signal);
       if (res.STATUS === QueryStatus.Success) return normalizeOtpEntries(res.Entries);
       if (res.STATUS === QueryStatus.NoResults) return [];
       throw queryStatusError(res.STATUS);
@@ -472,15 +561,17 @@ export class ApplePasswords {
   }
 
   disconnect() {
-    if (!this.port) return;
-    try {
-      this.port.postMessage({ cmd: Command.END });
-    } catch (_) {}
-    try {
-      this.port.disconnect();
-    } catch (_) {}
+    const port = this.port;
     this.port = undefined;
     this.session = undefined;
+    this._rejectWaiters(new Error("connection closed"));
     this._setState(State.Disconnected);
+    if (!port) return;
+    try {
+      port.postMessage({ cmd: Command.END });
+    } catch (_) {}
+    try {
+      port.disconnect();
+    } catch (_) {}
   }
 }

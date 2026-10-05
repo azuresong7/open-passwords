@@ -108,7 +108,7 @@ async function resolveOneTimeCode(tabId, id) {
   const entry = cached.entries[id];
   if (!entry) throw new Error("unknown code");
   if (entry.source !== "totp") return entry.code;
-  const fresh = await client.readOneTimeCode(tabId, cached.frameId, cached.frameUrls, entry.username);
+  const fresh = await client.readOneTimeCode(tabId, cached.frameId, cached.frameUrls, entry.username, entry.domain);
   const match =
     fresh.find((e) => e.source === "totp" && e.username === entry.username && e.domain === entry.domain) ||
     fresh.find((e) => e.source === "totp");
