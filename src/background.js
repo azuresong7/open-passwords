@@ -257,8 +257,10 @@ ensureConnected();
 
 function suppressChromeAutofill() {
   const svc = chrome.privacy?.services;
+  if (svc?.autofillCreditCardEnabled) {
+    svc.autofillCreditCardEnabled.clear({}, () => void chrome.runtime.lastError);
+  }
   if (!svc?.passwordSavingEnabled) return;
-  // credit-card autofill is never touched, google pay keeps working
   chrome.storage?.local?.get({ suppressSaveBubble: true, suppressAddressAutofill: false }, (o) => {
     if (chrome.runtime.lastError) return;
     try {

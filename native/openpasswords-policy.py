@@ -59,10 +59,12 @@ def write_profile():
                 KEY: False,
             }
         )
+        if b.startswith("com.google.Chrome"):
+            payloads[-1]["AutofillCreditCardEnabled"] = True
     profile = {
         "PayloadType": "Configuration",
         "PayloadDisplayName": "Open Passwords - Hide Browser Password Manager",
-        "PayloadDescription": "Disables the built-in password manager in Chromium browsers.",
+        "PayloadDescription": "Disables the built-in password manager in Chromium browsers and enables payment method autofill in Chrome.",
         "PayloadIdentifier": "com.openpasswords.hidepm",
         "PayloadUUID": "1D8B2E90-0000-4000-A000-4F70656E5057",
         "PayloadVersion": 1,
