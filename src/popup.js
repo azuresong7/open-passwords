@@ -103,44 +103,6 @@ policyToggle.addEventListener("change", async () => {
 
 renderPolicyToggle();
 
-// credit-card autofill stays untouched so google pay keeps working
-const afToggle = document.getElementById("af-toggle");
-const afNote = document.getElementById("af-note");
-
-function renderAfToggle() {
-  const pref = chrome.privacy?.services?.autofillAddressEnabled;
-  const row = document.getElementById("af-row");
-  if (!pref?.get) return;
-  pref.get({}, (d) => {
-    if (chrome.runtime.lastError || !d) return;
-    row.hidden = false;
-    afToggle.checked = d.value === false;
-    const controllable =
-      d.levelOfControl === "controllable_by_this_extension" ||
-      d.levelOfControl === "controlled_by_this_extension";
-    afToggle.disabled = !controllable;
-    afNote.textContent = controllable ? "" : "controlled elsewhere";
-  });
-}
-
-afToggle.addEventListener("change", () => {
-  const pref = chrome.privacy?.services?.autofillAddressEnabled;
-  if (!pref) return;
-  const on = afToggle.checked;
-  chrome.storage?.local?.set({ suppressAddressAutofill: on });
-  const verify = () =>
-    pref.get({}, (d) => {
-      renderAfToggle();
-      if (on && d && d.value !== false) {
-        afNote.textContent = "browser refused it - flip it in autofill settings";
-      }
-    });
-  if (on) pref.set({ value: false }, verify);
-  else pref.clear({}, verify);
-});
-
-renderAfToggle();
-
 const pkToggle = document.getElementById("pk-toggle");
 chrome.storage?.local?.get({ hidePasskeys: false }, (d) => {
   pkToggle.checked = !!d.hidePasskeys;

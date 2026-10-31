@@ -79,7 +79,7 @@ git clone https://github.com/ManiForoughi2/open-passwords.git
 
 ### Optional: hide the browser's own password manager
 
-The popup can suppress the browser's competing save bubble and autofill dropdown on its own (toggles in the footer). Removing the browser's whole password manager, the omnibox key icon and built-in autofill included, takes a macOS managed policy, and an extension can't write one by itself. So there's a one-time helper:
+The popup can suppress the browser's competing save bubble and passkey autofill on its own (toggles in the footer). Address and credit-card autofill follow the browser's own settings. Removing the browser's whole password manager, the omnibox key icon and built-in password autofill included, takes a macOS managed policy, and an extension can't write one by itself. So there's a one-time helper:
 
 ```bash
 ./native/install.sh   # registers a tiny native helper, macOS only

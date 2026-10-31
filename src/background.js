@@ -257,18 +257,19 @@ ensureConnected();
 
 function suppressChromeAutofill() {
   const svc = chrome.privacy?.services;
+  // release earlier address/card overrides so the browser's own autofill settings apply
+  if (svc?.autofillAddressEnabled) {
+    svc.autofillAddressEnabled.clear({}, () => void chrome.runtime.lastError);
+  }
   if (svc?.autofillCreditCardEnabled) {
     svc.autofillCreditCardEnabled.clear({}, () => void chrome.runtime.lastError);
   }
   if (!svc?.passwordSavingEnabled) return;
-  chrome.storage?.local?.get({ suppressSaveBubble: true, suppressAddressAutofill: false }, (o) => {
+  chrome.storage?.local?.get({ suppressSaveBubble: true }, (o) => {
     if (chrome.runtime.lastError) return;
     try {
       if (o.suppressSaveBubble) {
         svc.passwordSavingEnabled.set({ value: false }, () => void chrome.runtime.lastError);
-      }
-      if (o.suppressAddressAutofill && svc.autofillAddressEnabled) {
-        svc.autofillAddressEnabled.set({ value: false }, () => void chrome.runtime.lastError);
       }
     } catch (_) {}
   });
