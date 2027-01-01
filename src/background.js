@@ -1,6 +1,7 @@
 // alarm keep-alive holds the MV3 worker so the PIN isnt re-prompted every idle-out
 
 import { ApplePasswords, State } from "./protocol.js";
+import { localHttpOrigin, localHttpAutofillEnabled } from "./local-http.js";
 
 const client = new ApplePasswords();
 
@@ -204,11 +205,11 @@ const lastFillByTab = new Map();
 // re-filling the same login skips a second Touch ID, apple prompts every read
 const PW_CACHE_TTL_MS = 120_000;
 const pwCache = new Map();
-function pwCacheKey(host, username) {
-  return `${host}\n${(username || "").toLowerCase()}`;
+function pwCacheKey(origin, username) {
+  return `${origin}\n${(username || "").toLowerCase()}`;
 }
-function pwCacheGet(host, username) {
-  const k = pwCacheKey(host, username);
+function pwCacheGet(origin, username) {
+  const k = pwCacheKey(origin, username);
   const hit = pwCache.get(k);
   if (!hit) return null;
   if (Date.now() - hit.at > PW_CACHE_TTL_MS) {
@@ -217,9 +218,9 @@ function pwCacheGet(host, username) {
   }
   return hit.cred;
 }
-function pwCacheSet(host, cred) {
-  if (!host || !cred?.username) return;
-  pwCache.set(pwCacheKey(host, cred.username), { cred, at: Date.now() });
+function pwCacheSet(origin, cred) {
+  if (!origin || !cred?.username) return;
+  pwCache.set(pwCacheKey(origin, cred.username), { cred, at: Date.now() });
 }
 function pwCacheClear() {
   pwCache.clear();
@@ -296,7 +297,7 @@ function registrableHost(u) {
   }
 }
 
-// loopback and RFC 6761 reserved TLDs are the only non-HTTPS origins treated as fillable
+// Loopback and RFC 6761 reserved names are allowed by default on HTTP.
 function isLocalDevHost(host) {
   return (
     host === "localhost" ||
@@ -305,6 +306,39 @@ function isLocalDevHost(host) {
     host?.endsWith(".localhost") ||
     host?.endsWith(".test")
   );
+}
+
+async function passwordFillTarget(frameUrl, tabUrl) {
+  let url;
+  try {
+    url = new URL(frameUrl);
+  } catch {
+    return null;
+  }
+  if (url.protocol === "https:") return url;
+  if (url.protocol !== "http:") return null;
+  if (isLocalDevHost(url.hostname)) return url;
+
+  // The opt-in applies on the approved site and in its same-origin frames.
+  const origin = localHttpOrigin(url);
+  if (!origin || origin !== localHttpOrigin(tabUrl)) return null;
+  return (await localHttpAutofillEnabled(origin)) ? url : null;
+}
+
+const PASSWORD_FILL_BLOCKED = "Password autofill requires HTTPS or an enabled local HTTP site.";
+
+async function sendPasswordFill(tabId, origin, cred, options) {
+  // The user may turn off the exception while a native authentication prompt is open.
+  const isLocalHttp = !!localHttpOrigin(origin);
+  if (isLocalHttp && !(await localHttpAutofillEnabled(origin))) return false;
+  const resp = await chrome.tabs.sendMessage(tabId, {
+    type: "fill",
+    username: cred.username,
+    password: cred.password,
+    expectedOrigin: origin,
+    requireSameOriginTop: isLocalHttp,
+  }, options);
+  return !!resp?.filled;
 }
 
 // only these from a content script, none returns a password to the page
@@ -340,6 +374,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           // keyed to sender.url not the top tab
           const frameUrl = sender.url;
           if (!frameUrl) return sendResponse({ ok: false, error: "no frame" });
+          const target = await passwordFillTarget(frameUrl, sender.tab?.url);
+          if (!target) return sendResponse({ ok: false, error: PASSWORD_FILL_BLOCKED });
           await ensureConnected();
           if (!client.ready) return sendResponse({ ok: true, locked: true, logins: [] });
           try {
@@ -347,7 +383,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
             sendResponse({
               ok: true,
               locked: false,
-              logins: uniqueByUsername(orderByMru(registrableHost(frameUrl), logins)),
+              logins: uniqueByUsername(orderByMru(target.hostname, logins)),
             });
           } catch {
             sendResponse({ ok: true, locked: false, logins: [] });
@@ -396,39 +432,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           if (!frameUrl || sender.tab?.id == null || frameId == null) {
             return sendResponse({ ok: false, error: "no frame" });
           }
-          const host = registrableHost(frameUrl);
-          const isLocalDev =
-            host === "localhost" ||
-            host === "127.0.0.1" ||
-            host === "[::1]" ||
-            host?.endsWith(".localhost") ||
-            host?.endsWith(".test");
-          if (!/^https:\/\//i.test(frameUrl) && !isLocalDev) {
-            return sendResponse({ ok: false, error: "refusing to fill on a non-HTTPS frame" });
-          }
+          const target = await passwordFillTarget(frameUrl, sender.tab.url);
+          if (!target) return sendResponse({ ok: false, error: PASSWORD_FILL_BLOCKED });
+          const { hostname, origin } = target;
           // pass only the username through, sites is caller-supplied
           const safeLogin = { username: msg.loginName?.username };
-          let cred = pwCacheGet(host, safeLogin.username);
+          let cred = pwCacheGet(origin, safeLogin.username);
           if (!cred) {
             cred = await client.getPasswordForLoginName(sender.tab.id, frameUrl, safeLogin);
-            if (cred) pwCacheSet(host, cred);
+            if (cred) pwCacheSet(origin, cred);
           }
           let filled = false;
           if (cred) {
-            const resp = await chrome.tabs.sendMessage(
-              sender.tab.id,
-              {
-                type: "fill",
-                username: cred.username,
-                password: cred.password,
-                expectedHost: host,
-              },
-              { frameId },
-            );
-            filled = !!resp?.filled;
+            const options = sender.documentId ? { documentId: sender.documentId } : { frameId };
+            filled = await sendPasswordFill(sender.tab.id, origin, cred, options);
             if (filled) {
-              recordMru(host, cred.username);
-              lastFillByTab.set(sender.tab.id, { host, username: cred.username });
+              recordMru(hostname, cred.username);
+              lastFillByTab.set(sender.tab.id, { origin, username: cred.username });
             }
           }
           sendResponse({ ok: true, filled });
@@ -602,42 +622,33 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         case "getLogins": {
           const tab = await activeTab();
           if (!tab?.url) return sendResponse({ ok: false, error: "no active tab" });
+          const target = await passwordFillTarget(tab.url, tab.url);
+          if (!target) return sendResponse({ ok: false, error: PASSWORD_FILL_BLOCKED });
           const logins = await client.getLoginNamesForURL(tab.id, tab.url);
-          sendResponse({ ok: true, logins: uniqueByUsername(orderByMru(registrableHost(tab.url), logins)) });
+          sendResponse({ ok: true, logins: uniqueByUsername(orderByMru(target.hostname, logins)) });
           break;
         }
 
         case "fillOnPage": {
           const tab = await activeTab();
           if (!tab?.url) return sendResponse({ ok: false, error: "no active tab" });
-          const host = registrableHost(tab.url);
-          const isLocalDev =
-            host === "localhost" ||
-            host === "127.0.0.1" ||
-            host === "[::1]" ||
-            host?.endsWith(".localhost") ||
-            host?.endsWith(".test");
-          if (!/^https:\/\//i.test(tab.url) && !isLocalDev) {
-            return sendResponse({ ok: false, error: "refusing to fill on a non-HTTPS page" });
+          const target = await passwordFillTarget(tab.url, tab.url);
+          if (!target) return sendResponse({ ok: false, error: PASSWORD_FILL_BLOCKED });
+          const { hostname, origin } = target;
+          if (msg.tabId !== tab.id || !msg.url || new URL(msg.url).origin !== origin) {
+            return sendResponse({ ok: false, error: "The active site changed. Reopen the extension to fill." });
           }
-          let cred = pwCacheGet(host, msg.loginName?.username);
+          let cred = pwCacheGet(origin, msg.loginName?.username);
           if (!cred) {
             cred = await client.getPasswordForLoginName(tab.id, tab.url, msg.loginName);
-            if (cred) pwCacheSet(host, cred);
+            if (cred) pwCacheSet(origin, cred);
           }
           let filled = false;
           if (cred) {
-            // content script re-checks expectedHost before filling
-            const resp = await chrome.tabs.sendMessage(tab.id, {
-              type: "fill",
-              username: cred.username,
-              password: cred.password,
-              expectedHost: host,
-            });
-            filled = !!resp?.filled;
+            filled = await sendPasswordFill(tab.id, origin, cred);
             if (filled) {
-              recordMru(host, cred.username);
-              lastFillByTab.set(tab.id, { host, username: cred.username });
+              recordMru(hostname, cred.username);
+              lastFillByTab.set(tab.id, { origin, username: cred.username });
             }
           }
           sendResponse({ ok: true, filled });
@@ -649,21 +660,16 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
           pwCacheClear();
           const tab = await activeTab();
           const entry = tab?.id != null ? lastFillByTab.get(tab.id) : null;
-          const host = tab?.url ? registrableHost(tab.url) : null;
-          if (!entry || !host || entry.host !== host) {
+          const target = entry ? await passwordFillTarget(tab.url, tab.url) : null;
+          if (!target || entry.origin !== target.origin) {
             return sendResponse({ ok: true, refilled: false });
           }
           try {
             const cred = await client.getPasswordForLoginName(tab.id, tab.url, { username: entry.username });
             if (!cred) return sendResponse({ ok: true, refilled: false });
-            pwCacheSet(host, cred);
-            const resp = await chrome.tabs.sendMessage(tab.id, {
-              type: "fill",
-              username: cred.username,
-              password: cred.password,
-              expectedHost: host,
-            });
-            sendResponse({ ok: true, refilled: !!resp?.filled, username: cred.username });
+            pwCacheSet(target.origin, cred);
+            const refilled = await sendPasswordFill(tab.id, target.origin, cred);
+            sendResponse({ ok: true, refilled, username: cred.username });
           } catch (e) {
             sendResponse({ ok: true, refilled: false, error: String(e?.message ?? e) });
           }

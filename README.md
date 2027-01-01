@@ -77,6 +77,12 @@ git clone https://github.com/ManiForoughi2/open-passwords.git
 5. click the toolbar icon, type the 6-digit code your Mac shows, done
 6. go to a site with a saved login and fill it
 
+### Password autofill on local HTTP sites
+
+Open a local HTTP site, then turn on **Allow password autofill on this HTTP site** in the extension popup. The switch is available for private IPv4 addresses (such as `192.168.1.20`), IPv6 unique-local addresses and `.local` names. Each hostname and port combination needs its own opt-in. Click a saved login to fill it, and use the same switch to revoke access.
+
+HTTP exposes the login to anyone who can intercept traffic between your browser and the device. Use HTTPS when the device supports it.
+
 ### Optional: hide the browser's own password manager
 
 The popup can suppress the browser's competing save bubble and passkey autofill on its own (toggles in the footer). Address and credit-card autofill follow the browser's own settings. Removing the browser's whole password manager, the omnibox key icon and built-in password autofill included, takes a macOS managed policy, and an extension can't write one by itself. So there's a one-time helper:

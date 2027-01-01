@@ -202,12 +202,12 @@ function domDistance(a, b) {
 
 chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (msg?.type !== "fill") return false;
-  // host must match the origin the background pinned the cred to, so site A's cred never lands on site B
+  // A navigation can change the scheme or port before the password lookup finishes.
   if (sender.id !== chrome.runtime.id) {
     sendResponse({ ok: false, filled: false, error: "forbidden" });
     return true;
   }
-  if (msg.expectedHost && location.hostname.toLowerCase() !== msg.expectedHost) {
+  if (location.origin !== msg.expectedOrigin || (msg.requireSameOriginTop && !frameIsSafe())) {
     sendResponse({ ok: false, filled: false, error: "origin mismatch" });
     return true;
   }

@@ -56,8 +56,14 @@
       </section>
     </main>
 
-    <!-- Footer: toggles for the browser's own password/passkey features -->
     <footer>
+      <label id="local-http-row" class="switch-row" hidden>
+        <span>Allow password autofill on this HTTP site
+          <span id="local-http-site" class="subnote"></span>
+          <span id="local-http-note" class="subnote" role="status">HTTP does not encrypt your login.</span>
+        </span>
+        <input type="checkbox" id="local-http-toggle" class="switch" disabled />
+      </label>
       <label id="pm-row" class="switch-row" hidden>
         <span>Hide browser save-password bubble<span id="pm-note" class="subnote"></span></span>
         <input type="checkbox" id="pm-toggle" class="switch" />

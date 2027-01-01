@@ -1,3 +1,5 @@
+import { localHttpOrigin, localHttpAutofillEnabled, setLocalHttpAutofill } from "./local-http.js";
+
 const views = {
   nohelper: document.getElementById("view-nohelper"),
   pin: document.getElementById("view-pin"),
@@ -156,6 +158,42 @@ async function activeTab() {
 
 let lastState = "disconnected";
 
+async function initLocalHttpToggle() {
+  const tab = await activeTab();
+  const origin = localHttpOrigin(tab?.url);
+  if (!origin) return;
+
+  const toggle = document.getElementById("local-http-toggle");
+  const note = document.getElementById("local-http-note");
+  const warning = note.textContent;
+  document.getElementById("local-http-site").textContent = origin;
+  document.getElementById("local-http-row").hidden = false;
+  try {
+    toggle.checked = await localHttpAutofillEnabled(origin);
+  } catch {
+    note.textContent = "Couldn't load this site's autofill setting.";
+    return;
+  }
+  toggle.disabled = false;
+
+  toggle.addEventListener("change", async () => {
+    const enabled = toggle.checked;
+    toggle.disabled = true;
+    try {
+      await setLocalHttpAutofill(origin, enabled);
+      note.textContent = warning;
+    } catch {
+      toggle.checked = !enabled;
+      note.textContent = "Couldn't change this site's autofill setting.";
+    } finally {
+      toggle.disabled = false;
+    }
+    if (lastState === "unlocked") await renderLogins();
+  });
+}
+
+initLocalHttpToggle();
+
 async function render(state) {
   lastState = state;
   setDot(state);
@@ -178,21 +216,27 @@ async function render(state) {
   show("connecting");
 }
 
+let loginRender = 0;
+
 async function renderLogins() {
+  const request = ++loginRender;
   const tab = await activeTab();
+  if (request !== loginRender) return;
   document.getElementById("site").textContent = tab?.url ? new URL(tab.url).hostname : "";
   const list = document.getElementById("logins");
   const none = document.getElementById("nologins");
   list.innerHTML = "";
   none.hidden = true;
 
-  const res = await send({ type: "getLogins", tabId: tab.id, url: tab.url });
+  const res = await send({ type: "getLogins" });
+  if (request !== loginRender) return;
   if (!res?.ok) {
     none.hidden = false;
     none.textContent = res?.error ?? "Couldn't load logins.";
     return;
   }
   if (!res.logins.length) {
+    none.textContent = "No saved passwords for this site.";
     none.hidden = false;
     return;
   }
@@ -207,7 +251,10 @@ async function renderLogins() {
       fill.disabled = true;
       const r = await send({ type: "fillOnPage", tabId: tab.id, url: tab.url, loginName: login });
       if (r?.ok && r.filled) window.close();
-      else fill.disabled = false;
+      else {
+        fill.disabled = false;
+        if (r?.error) flashNote(r.error);
+      }
     });
     li.append(u, fill);
     list.appendChild(li);

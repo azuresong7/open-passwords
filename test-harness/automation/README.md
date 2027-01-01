@@ -9,6 +9,7 @@ Native protocol regressions can run without Playwright or a harness server:
 
 ```bash
 node test-harness/automation/pin-session.test.mjs
+node --test test-harness/automation/local-http.test.mjs
 ```
 
 These cover PIN challenge handling and password/OTP authentication cancellation.
